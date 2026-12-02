@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "groundcovered"
+version = "0.1.0"
+description = "Self-hosted 3D maps and analysis of your own Strava activities"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+  "httpx>=0.27",
+  "numpy>=1.26",
+  "pillow>=10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "playwright>=1.40"]
+
+[project.scripts]
+groundcovered = "groundcovered.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["groundcovered*"]
+
+[tool.setuptools.package-data]
+groundcovered = ["web/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
