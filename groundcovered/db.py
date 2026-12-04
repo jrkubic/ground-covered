@@ -180,6 +180,27 @@ def find_activity(conn: sqlite3.Connection, source: str, source_id: str) -> dict
     return dict(r) if r else None
 
 
+SAME_ACTIVITY_S = 120  # two recordings starting this close together are one activity
+
+
+def find_overlap(conn: sqlite3.Connection, start_utc: str, category: str,
+                 exclude_source: str | None = None) -> dict | None:
+    """An already-stored activity that is probably the same one: same kind, starting within
+    two minutes. ``start_utc`` is ``YYYY-MM-DDTHH:MM:SSZ``, as stored."""
+    from datetime import datetime, timedelta
+
+    t = datetime.strptime(start_utc, "%Y-%m-%dT%H:%M:%SZ")
+    lo, hi = ((t + timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ") for s in (-SAME_ACTIVITY_S, SAME_ACTIVITY_S))
+    sql = ("SELECT * FROM activities WHERE start_utc BETWEEN ? AND ? "
+           "AND (category = ? OR category = 'other' OR ? = 'other')")
+    params: list = [lo, hi, category, category]
+    if exclude_source:
+        sql += " AND source != ?"
+        params.append(exclude_source)
+    r = conn.execute(sql + " LIMIT 1", params).fetchone()
+    return dict(r) if r else None
+
+
 def delete_activity(conn: sqlite3.Connection, activity_id: int) -> None:
     with conn:
         conn.execute("DELETE FROM activities WHERE id = ?", (activity_id,))

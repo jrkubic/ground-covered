@@ -2,8 +2,9 @@
 
 Your activities, mapped in 3D and analysed on your own computer.
 
-Ground Covered syncs your Strava history (runs, walks, rides, strength sessions, anything else)
-into a local SQLite database over OAuth, then serves a dashboard on `localhost`:
+Ground Covered pulls your training history (runs, walks, rides, strength sessions, anything else)
+into a local SQLite database, from Strava, from your watch's files, from Garmin, Apple Health or
+Strava exports, or from a spreadsheet, then serves a dashboard on `localhost`:
 
 - **Map.** Every route on a true-scale 3D model of where you went: USGS lidar terrain, OpenStreetMap
   roads, buildings at real or estimated heights, and named landmarks. Routes are coloured by activity
@@ -18,8 +19,8 @@ into a local SQLite database over OAuth, then serves a dashboard on `localhost`:
 - **Bests.** Fastest efforts computed from the GPS stream: 400 m to marathon for runs, 5K to 100K for
   rides, and how each record progressed.
 
-Nothing leaves your machine except calls to Strava (for your data) and to public map and elevation
-services.
+Nothing leaves your machine except calls to Strava (if you connect it) and to public map,
+elevation and place-name services.
 
 ![Map view](docs/screenshots/map.png)
 
@@ -59,7 +60,58 @@ It's kept in `~/.groundcovered-demo`, separate from your own data.
 > On Windows, if `groundcovered` isn't found after `pip install`, your Python Scripts folder isn't on
 > `PATH`; `python -m groundcovered …` always works.
 
-## Use it with your own Strava data
+## Bring your own data
+
+Strava is optional. Drop files on the **Add data** page, or use the command line:
+
+```sh
+groundcovered import ~/Downloads/export_12345.zip      # a whole export, as downloaded
+groundcovered import ~/Watch/activities/                 # a folder of files
+groundcovered import morning.fit evening.gpx gym.csv --tz Europe/Berlin
+```
+
+| From | How to get it | What comes in |
+|---|---|---|
+| Garmin Connect | Account → Data Management → Export Your Data | every FIT activity (zips inside zips are fine) |
+| Strava archive | Settings → My Account → Download or Delete Your Account → Request Your Archive | routes, names, descriptions, gym sessions and manual entries; keeps Strava's ids, so connecting Strava later fills in rather than duplicates |
+| Apple Health | Health app → your picture → Export All Health Data | every workout, with its route when there is one |
+| Coros, Suunto, Wahoo, Polar, Zwift, Google Fit (Takeout)… | their GPX, TCX or FIT activity files | one activity per file |
+| Anything else | a spreadsheet saved as CSV | one activity per row |
+
+![Add data](docs/screenshots/import.png)
+
+**Your own CSV.** One row per activity; only a date is required. Headers are matched loosely
+(`Date`, `start_time`, `Activity Type`, `Distance (mi)`…) and units can go in the header or the
+value. Columns it doesn't recognise are kept with the activity, so you can still query them.
+[Download the template](docs/activities-template.csv) (also on the Add data page):
+
+```csv
+date,sport,name,duration,distance_km,elevation_gain_m,avg_hr,notes
+2026-11-02 07:10,Run,Easy run,0:42:30,7.4,55,148,
+2026-11-03 18:00,WeightTraining,Leg day,1:05:00,,,,Squats 5x5
+2026-11-05,Swim,Pool laps,45 min,2.1,,,
+```
+
+| Column | Accepts |
+|---|---|
+| date | `2026-11-02 07:10`, `11/02/2026 7:10 PM`, `Nov 2, 2026`, ISO with a zone… (local time unless a zone is given) |
+| sport | Strava names (`Run`, `Ride`, `WeightTraining`…) or plain words (`running`, `cycling`, `strength training`, `yoga`) |
+| duration | `0:42:30`, `42:30`, `45 min`, `1h 5m`, or seconds; `duration_min` for minutes |
+| distance | `distance_km`, `distance_mi`, `distance_m`, or a unit in the value (`5.2 km`, `3.1 mi`); plain numbers are km |
+| elevation, avg_hr, max_hr, name, notes | as you'd expect; `elevation_gain_ft` for feet |
+
+**Duplicates.** Each activity is kept once. Importing the same file again does nothing, and an
+activity starting within two minutes of one already stored (same kind) is treated as the same one,
+whichever source brought it first: your watch's FIT file and Strava's copy of the same run don't
+double up, and neither do a Garmin export and a Strava sync.
+
+**Times.** FIT files and Apple Health record the local time; GPX and TCX only record UTC, so they're
+shown in your computer's time zone (or `--tz`). **Places.** Imported files don't name their town, so
+each new region's name is looked up once on OpenStreetMap's Nominatim, sending its centre rounded to
+about 1 km (`--no-place-names` to skip). **Units.** Without Strava, pick miles or kilometres on the
+Add data page.
+
+## Or sync from Strava
 
 ```sh
 groundcovered setup        # once
@@ -139,7 +191,7 @@ Everything lives in one SQLite file, `~/.groundcovered/groundcovered.db`, in SI 
 
 | Table | What's in it |
 |---|---|
-| `activities` | one row per activity: name, sport, category, start (UTC and local), distance, times, elevation, speeds, HR, region, the raw Strava JSON |
+| `activities` | one row per activity: source, name, sport, category, start (UTC and local), distance, times, elevation, speeds, HR, region, and `raw_json` (Strava's JSON, or the imported file's name and any extra CSV columns) |
 | `streams` | per-second time, GPS, altitude, heart rate, cadence, speed, grade, distance (zlib-compressed numpy arrays) |
 | `best_efforts` | fastest standard distances inside each run, walk or ride, with stream indices |
 | `regions` | the areas your activities cluster into |
@@ -179,6 +231,13 @@ month    runs  miles  min_per_mile
 2026-08    15   79.7          8.74
 ```
 
+Extra columns from your own CSV, e.g. which shoes you wore:
+
+```sql
+SELECT json_extract(raw_json, '$.extra.Shoes') AS shoes, ROUND(SUM(distance_m) / 1609.344) AS miles
+FROM activities WHERE category = 'run' GROUP BY shoes;
+```
+
 Streams in Python:
 
 ```python
@@ -204,10 +263,13 @@ curl "localhost:8000/api/bests?category=ride"
 
 ```
 groundcovered/
-  cli.py        setup | sync | serve | world | status | demo
+  cli.py        setup | sync | import | serve | world | status | demo
   auth.py       Strava OAuth (authorize URL, code exchange, refresh)
   strava.py     API v3 client that tracks the rate-limit headers; safe across threads
   sync.py       incremental sync into the provider-neutral schema
+  formats.py    GPX, TCX, FIT, CSV, Strava-archive and Apple Health readers
+  importer.py   files, folders and (nested) zips -> the same schema; duplicates kept once
+  places.py     town names for regions (OpenStreetMap Nominatim)
   sports.py     activity categories: how each is measured, best-effort distances, colours
   db.py         SQLite schema, migrations and access
   analysis.py   best efforts, suspect-activity flag, regions, weekly volume, streaks
@@ -218,8 +280,8 @@ groundcovered/
   web/          plain JS modules + three.js (vendored, MIT)
 ```
 
-Only `auth.py`, `strava.py` and `sync.py` know about Strava. Everything downstream reads neutral
-tables, so another provider (Garmin, a file import) is a new sync module, not a rewrite.
+Only `auth.py`, `strava.py` and `sync.py` know about Strava's API, and only `formats.py` knows file
+formats. Everything downstream reads neutral tables, so a new source is a new reader, not a rewrite.
 
 Design notes: [`docs/plans/`](docs/plans/).
 

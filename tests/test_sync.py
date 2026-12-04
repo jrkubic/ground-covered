@@ -178,3 +178,16 @@ def test_activities_without_routes_are_not_fetched_again(conn):
     sync.run_sync(conn, fake.client(), details=False)
     sync.run_sync(conn, fake.client(), details=False)
     assert not any(c.endswith("/streams") for c in fake.calls)
+
+
+def test_sync_skips_activities_already_imported_from_files(conn):
+    from groundcovered.formats import Parsed
+    from groundcovered.importer import store
+    from datetime import datetime, timezone
+    store(conn, Parsed(start=datetime(2026, 11, 1, 14, 0, 30, tzinfo=timezone.utc), sport="Run",
+                       moving_s=900, distance_m=3000, source_id="watch-file"))
+    fake = FakeStrava([summary(0), summary(1)])  # summary(0) starts 2026-11-01T14:00:00Z
+    result = sync.run_sync(conn, fake.client(), details=False)
+    assert result["duplicates"] == 1
+    assert [r[0] for r in conn.execute("SELECT source FROM activities ORDER BY start_utc")] == ["file", "strava"]
+    assert sync.run_sync(conn, fake.client(), details=False)["duplicates"] == 1  # still one copy
