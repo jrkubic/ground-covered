@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "groundcovered"
 version = "0.1.0"
-description = "Self-hosted 3D maps and analysis of your own Strava activities"
+description = "Self-hosted 3D maps and analysis of your own activities: Strava, Garmin, Apple Health, GPX, FIT, CSV"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -15,6 +15,8 @@ dependencies = [
   "httpx>=0.27",
   "numpy>=1.26",
   "pillow>=10",
+  "fitdecode>=0.10",
+  "tzdata; sys_platform == 'win32'",  # named time zones on Windows
 ]
 
 [project.optional-dependencies]

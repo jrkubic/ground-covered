@@ -16,6 +16,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 GPU_ARGS = ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"]
+DEMO_TZ = "America/New_York"  # the demo's own zone, so shots never show the machine's
 
 # Camera moves run inside the page through the window.gc debug handle.
 CLOSE_UP = """(() => { const s = gc.getStage(), V = s.controls.target.constructor;
@@ -50,6 +51,8 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--base", default="http://localhost:8765")
     p.add_argument("--connect-base", help="a second server with an empty data folder, for the first-run screen")
+    p.add_argument("--import-files", nargs="*", default=[],
+                   help="files to import through the page on --connect-base (after the first-run shot)")
     p.add_argument("--out", default="docs/screenshots")
     p.add_argument("--channel", default="msedge", help="installed browser to drive: msedge or chrome")
     a = p.parse_args()
@@ -61,7 +64,7 @@ def main() -> None:
 
         def shot(view: str, name: str, *, wait: int = 4000, js: str | None = None, after: int = 2500,
                  size=(1600, 960), click: str | None = None, base: str | None = None) -> None:
-            page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+            page = browser.new_page(viewport={"width": size[0], "height": size[1]}, timezone_id=DEMO_TZ)
             page.set_default_timeout(120_000)
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)))
@@ -96,7 +99,17 @@ def main() -> None:
         shot("bests", "bests-rides.png", size=(1440, 1000), click='[data-cat="ride"]')
         shot("map", "map-phone.png", wait=12000, size=(390, 844))
         if a.connect_base:
-            shot("connect", "connect.png", size=(1280, 760), base=a.connect_base)
+            shot("import", "add-data.png", size=(1440, 1000), base=a.connect_base)
+        if a.connect_base and a.import_files:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000}, timezone_id=DEMO_TZ)
+            page.goto(f"{a.connect_base}/#/import")
+            page.wait_for_timeout(1500)
+            page.set_input_files("#pickFiles", a.import_files)
+            page.wait_for_selector("#result .result, #result .warn", timeout=600_000)
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(out / "import.png"))
+            print("import.png:", page.inner_text("#result .result b, #result .warn"))
+            page.close()
         browser.close()
 
 

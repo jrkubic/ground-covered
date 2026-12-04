@@ -184,3 +184,27 @@ table.data tbody tr:hover td { background: rgba(176, 206, 196, .05); }
   .brand { font-size: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---- add activities ---- */
+.top .btn[aria-current="page"] { border-color: var(--run); color: var(--ink); }
+a.btn { text-decoration: none; display: inline-block; }
+.sync .btn { white-space: nowrap; }
+.tabs { min-width: 0; }
+.sync { flex-shrink: 0; }
+.drop { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 28px 18px; border: 1.5px dashed var(--line-strong);
+  border-radius: 12px; background: var(--surface); transition: border-color .15s, background .15s; }
+.drop.over { border-color: var(--run); background: rgba(255, 116, 72, .06); }
+.drop b { font-size: 16px; }
+.drop label.btn { cursor: pointer; }
+.progress { width: 100%; max-width: 420px; height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.progress i { display: block; height: 100%; width: 0; background: var(--run); transition: width .3s; }
+.result { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 10px; }
+.result details summary { cursor: pointer; }
+.result .errs { margin: 6px 0 0; padding-left: 18px; font: 400 12px var(--mono); color: var(--mute); max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
+.sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.sources li { display: grid; grid-template-columns: minmax(150px, 34%) 1fr; gap: 12px; padding: 10px 14px; background: var(--surface); font-size: 13px; }
+.sources li span { color: var(--ink-2); }
+.opts { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.or { display: flex; align-items: center; gap: 12px; color: var(--mute); font: 500 10.5px var(--mono); text-transform: uppercase; letter-spacing: .07em; margin-top: 8px; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+@media (max-width: 760px) { .sources li { grid-template-columns: 1fr; gap: 2px; } }

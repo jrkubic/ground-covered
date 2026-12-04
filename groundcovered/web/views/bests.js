@@ -10,7 +10,7 @@ export async function mount(el, { app }) {
   <div class="page">
     <header><h1>Personal bests</h1>
       <p class="sub">Fastest stretch of each distance inside any activity, found from the second-by-second GPS stream.
-        GPS jumps faster than the activity could move are ignored. Strava may report slightly different times.</p></header>
+        GPS jumps faster than the activity could move are ignored. Your watch or Strava may report slightly different times.</p></header>
     <div class="filters"><span class="seg" id="cat" role="group" aria-label="Activity type"></span></div>
     <section class="chart-card"><div style="overflow-x:auto"><table class="data" id="table"></table></div></section>
     <section class="chart-card"><header><h2 id="progTitle">Progression</h2><span class="note">every effort; records connected · faster is higher</span></header>

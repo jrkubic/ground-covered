@@ -13,7 +13,7 @@ export async function mount(el, { app }) {
   el.innerHTML = `
   <div class="page">
     <header><h1>Trends</h1>
-      <p class="sub">Each dot is one activity; the line is the median of the last ${WINDOW}, so one stop-start outing doesn't drag it around. Pace and speed use moving time from Strava's summary.</p></header>
+      <p class="sub">Each dot is one activity; the line is the median of the last ${WINDOW}, so one stop-start outing doesn't drag it around. Pace and speed use moving time.</p></header>
     <div class="filters" role="toolbar" aria-label="Filters">
       <span class="seg" id="sport" role="group" aria-label="Activity type">${SERIES.map((c) => `<button data-sport="${c.key}" aria-pressed="${c.key === S.cat}">${esc(c.label)}</button>`).join("")}</span>
       <span class="seg" id="since" role="group" aria-label="Period" style="margin-left:8px"></span>

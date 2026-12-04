@@ -51,7 +51,7 @@ export async function mount(el, { stage, args }) {
 
   const all = (await api.activities()).filter((a) => a.has_streams && a.region_id);
   if (!all.length) {
-    el.innerHTML = `<div class="page"><div class="empty">No activities with GPS streams yet. Sync from Strava first.</div></div>`;
+    el.innerHTML = `<div class="page"><div class="empty">No activities with routes yet. <a class="link" href="#/import">Add some</a>.</div></div>`;
     stage.setContent(null);
     stage.show(false);
     return;
@@ -202,6 +202,7 @@ export async function mount(el, { stage, args }) {
         </div>
         ${d.description ? `<p style="margin:0;font-size:13px;color:var(--ink-2);overflow-wrap:anywhere">${esc(d.description)}</p>` : ""}
         ${d.url ? `<a class="link" href="${esc(d.url)}" target="_blank" rel="noopener">Open on Strava ↗</a>` : ""}
+        ${d.origin ? `<p class="note" style="overflow-wrap:anywhere" title="${esc(d.origin)}">Imported from ${esc(shortPath(d.origin))}</p>` : ""}
       </div>
       <div class="sect" style="border-bottom:0">
         <span class="label">Best efforts in this ${esc(A.cat.noun)}</span>
@@ -431,4 +432,10 @@ function colorize(series, mode) {
 
 function disposeGroup(g) {
   g.traverse((o) => { o.geometry?.dispose(); o.material?.map?.dispose?.(); o.material?.dispose?.(); });
+}
+
+// "export.zip/DI_CONNECT/…/123_ACTIVITY.fit" -> "export.zip › 123_ACTIVITY.fit"
+function shortPath(p) {
+  const parts = p.split("/");
+  return parts.length > 2 ? `${parts[0]} › ${parts[parts.length - 1]}` : parts.join(" › ");
 }

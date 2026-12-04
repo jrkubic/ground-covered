@@ -1,22 +1,25 @@
 """FastAPI app: the JSON API, the OAuth callback, and the static web app."""
 from __future__ import annotations
 
+import json
+import re
 import secrets
+import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable
 
 import httpx
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from . import analysis, auth, db, sports, sync
+from . import analysis, auth, db, importer, places, sports, sync
 from .config import Settings
 from .geo import LocalFrame, simplify
 from .strava import StravaClient
@@ -110,14 +113,24 @@ def create_app(settings: Settings, *, http_factory: Callable[[], httpx.Client] =
                 "has_strava_app": settings.has_strava_app,
                 "connected": bool(creds),
                 "athlete": {"id": creds["athlete_id"], "name": creds["athlete_name"]} if creds else None,
-                "units": (creds or {}).get("units") or "imperial",
+                "units": db.get_state(c, "units") or (creds or {}).get("units") or "imperial",
                 "counts": {"activities": counts[0], "with_streams": counts[1], "suspect": counts[2],
                            "regions": c.execute("SELECT COUNT(*) FROM regions").fetchone()[0]},
                 "range": [counts[3], counts[4]],
                 "last_sync": db.get_state(c, "last_sync"),
                 "demo": c.execute("SELECT 1 FROM activities WHERE source = 'demo' LIMIT 1").fetchone() is not None,
+                "sources": {r[0]: r[1] for r in c.execute("SELECT source, COUNT(*) FROM activities GROUP BY source")},
                 "sync": jobs.get("sync"),
+                "import": jobs.get("import"),
             }
+
+    @app.put("/api/settings/units")
+    def set_units(value: str):
+        if value not in ("metric", "imperial"):
+            raise HTTPException(400, "Units are metric or imperial.")
+        with conn() as c:
+            db.set_state(c, "units", value)
+        return {"units": value}
 
     # ---- auth -------------------------------------------------------------------
 
@@ -169,8 +182,67 @@ def create_app(settings: Settings, *, http_factory: Callable[[], httpx.Client] =
         with conn() as c:
             if not db.load_credentials(c):
                 raise HTTPException(400, "Connect Strava first.")
+        if jobs.get("import").get("status") == "running":
+            raise HTTPException(409, "An import is running; sync when it finishes.")
         started = start_sync(full)
         return JSONResponse(jobs.get("sync"), status_code=202 if started else 409)
+
+    # ---- import files -----------------------------------------------------------
+    # The browser uploads each file (or zip) into an inbox folder, then starts one import job
+    # over the whole batch, so an export's index file and its activity files are read together.
+
+    inbox = settings.home / "inbox"
+    shutil.rmtree(inbox, ignore_errors=True)  # uploads left by an import that never started
+
+    def batch_dir(batch: str) -> Path:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,40}", batch):
+            raise HTTPException(400, "Bad batch id.")
+        return inbox / batch
+
+    @app.put("/api/import/files")
+    async def upload_file(request: Request, batch: str, path: str):
+        parts = [re.sub(r"[^\w.\- ()]", "_", p)[:150] for p in PurePosixPath(path.replace("\\", "/")).parts
+                 if p not in ("", ".", "..", "/")]
+        if not parts:
+            raise HTTPException(400, "Missing file name.")
+        dest = batch_dir(batch).joinpath(*parts)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        size = 0
+        with open(dest, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                size += len(chunk)
+        return {"path": "/".join(parts), "bytes": size}
+
+    @app.post("/api/import")
+    def start_import(batch: str, tz: str | None = None):
+        folder = batch_dir(batch)
+        if not folder.exists():
+            raise HTTPException(400, "Nothing was uploaded for this import.")
+        if jobs.get("sync").get("status") == "running":
+            raise HTTPException(409, "A Strava sync is running; import when it finishes.")
+
+        def work(report):
+            c = db.open_db(settings.db_path)
+            try:
+                result = importer.import_paths(c, [folder], tz=importer.valid_zone(tz), progress=report)
+                if result["imported"]:
+                    report("Naming places…")
+                    with http_factory() as http:
+                        places.name_regions(c, http)
+            finally:
+                c.close()
+                shutil.rmtree(folder, ignore_errors=True)
+            jobs.set("import", result={**result, "errors": result["errors"][:50]})
+            report(importer.summary_message(result))
+
+        started = jobs.start("import", work)
+        return JSONResponse(jobs.get("import"), status_code=202 if started else 409)
+
+    @app.get("/api/import/template.csv")
+    def import_template():
+        return Response(importer.CSV_TEMPLATE, media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="groundcovered-activities.csv"'})
 
     # ---- activities -------------------------------------------------------------
 
@@ -224,8 +296,15 @@ def create_app(settings: Settings, *, http_factory: Callable[[], httpx.Client] =
                 (r["start_utc"],)).fetchone()
             prev, nxt = nav("<", "DESC"), nav(">", "ASC")
             out["prev_id"], out["next_id"] = (prev[0] if prev else None), (nxt[0] if nxt else None)
-            if r["source"] == "strava":
+            if r["source"] == "strava" and r["source_id"].isdigit():
                 out["url"] = f"https://www.strava.com/activities/{r['source_id']}"
+            try:
+                raw = json.loads(r["raw_json"] or "{}")
+            except ValueError:
+                raw = {}
+            if "format" in raw:  # imported: say which file it came from
+                out["origin"] = raw.get("origin")
+                out["extra"] = raw.get("extra") or {}
             return out
 
     @app.get("/api/activities/{activity_id}/streams")
