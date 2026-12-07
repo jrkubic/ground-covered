@@ -94,7 +94,8 @@ def ingest_streams(conn: sqlite3.Connection, row, streams: dict[str, list]) -> N
         conn.execute("UPDATE activities SET has_streams = ?, streams_checked = 1 WHERE id = ?", (has, aid))
     efforts = []
     cat = CATEGORIES[row["category"]]
-    if not row["suspect"] and cat["efforts"] and streams.get("time") and streams.get("distance"):
+    # Efforts come from GPS only: a treadmill footpod's distance is a guess, not a record.
+    if not row["suspect"] and cat["efforts"] and streams.get("time") and streams.get("distance") and streams.get("latlng"):
         efforts = analysis.best_efforts(streams["time"], streams["distance"], cat["efforts"], cat["max_speed"])
     db.put_best_efforts(conn, aid, efforts)
 

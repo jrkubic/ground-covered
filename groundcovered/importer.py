@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import tempfile
+import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,8 @@ import numpy as np
 
 from . import analysis, db, sync
 from .formats import (CSV_TEMPLATE, NotActivity, Parsed, digest, is_strava_export_table, parse_apple_workouts,
-                      parse_csv, parse_fit, parse_gpx, parse_strava_table, parse_tcx, read_table)
+                      parse_csv, parse_fit, parse_garmin_summaries, parse_gpx, parse_strava_table, parse_tcx,
+                      read_table)
 from .geo import LocalFrame, encode_polyline, simplify
 from .sports import category_of
 
@@ -33,7 +35,7 @@ EXTENSIONS = {".gpx", ".tcx", ".fit", ".csv"}
 MOVING_MIN_SPEED = 0.5  # m/s; slower than this between two points counts as stopped
 UTC_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
-__all__ = ["import_paths", "import_items", "walk", "CSV_TEMPLATE"]
+__all__ = ["import_paths", "import_items", "list_imports", "remove_import", "walk", "CSV_TEMPLATE"]
 
 
 # ---------------------------------------------------------------- finding files
@@ -182,13 +184,41 @@ def elevation_gain(alt: np.ndarray, threshold: float = 2.0) -> float:
     return float(gain)
 
 
-def track_streams(p: Parsed) -> tuple[dict[str, list], dict]:
-    """Strava-shaped streams plus computed totals for a recorded track."""
-    ok = np.isfinite(p.lat) & np.isfinite(p.lon) & np.isfinite(p.t)
+def _ordered(p: Parsed, ok: np.ndarray) -> np.ndarray:
+    """Indices of the samples where ``ok``, in time order, one per instant."""
+    ok = ok & np.isfinite(p.t)
     order = np.argsort(p.t[ok], kind="stable")
     t = p.t[ok][order]
-    keep = np.concatenate([[True], np.diff(t) > 0])  # one sample per instant
-    sel = np.flatnonzero(ok)[order][keep]
+    keep = np.concatenate([[True], np.diff(t) > 0])
+    return np.flatnonzero(ok)[order][keep]
+
+
+def _motion(t: np.ndarray, dist: np.ndarray) -> dict:
+    """Speed, moving flags and moving time from cumulative distance over time."""
+    dt = np.diff(t)
+    seg_speed = np.diff(dist) / np.maximum(dt, 1e-3)
+    moving_seg = seg_speed >= MOVING_MIN_SPEED
+    speed = np.concatenate([[seg_speed[0] if len(seg_speed) else 0.0], seg_speed])
+    velocity = _smooth(speed, 5)
+    return {"velocity": velocity, "moving": np.concatenate([[False], moving_seg]),
+            "moving_s": float(dt[moving_seg].sum()), "max_speed": float(velocity.max()) if len(velocity) else None}
+
+
+def _sensor_streams(p: Parsed, sel: np.ndarray, streams: dict, totals: dict) -> None:
+    """Heart rate, cadence, power and temperature samples, plus their averages."""
+    for key, arr in (("heartrate", p.hr), ("cadence", p.cad), ("watts", p.watts), ("temp", p.temp)):
+        v = _fill(arr[sel]) if arr is not None else None
+        if v is not None:
+            streams[key] = v.round(1).tolist()
+    hr = np.asarray(streams["heartrate"]) if "heartrate" in streams else None
+    totals.update(avg_hr=float(np.mean(hr)) if hr is not None else None,
+                  max_hr=float(np.max(hr)) if hr is not None else None,
+                  avg_cadence=float(np.mean(streams["cadence"])) if "cadence" in streams else None)
+
+
+def track_streams(p: Parsed) -> tuple[dict[str, list], dict]:
+    """Strava-shaped streams plus computed totals for a recorded track."""
+    sel = _ordered(p, np.isfinite(p.lat) & np.isfinite(p.lon))
     t = p.t[sel]
     lat, lon = p.lat[sel], p.lon[sel]
     pick = lambda a: _fill(a[sel]) if a is not None else None  # noqa: E731
@@ -199,45 +229,57 @@ def track_streams(p: Parsed) -> tuple[dict[str, list], dict]:
         dist = np.maximum.accumulate(dev - dev[0])  # the device's own distance (wheel sensor, footpod, smoothing)
     else:
         dist = gps_dist
-    dt = np.diff(t)
-    seg_speed = np.diff(dist) / np.maximum(dt, 1e-3)
-    moving_seg = seg_speed >= MOVING_MIN_SPEED
-    speed = np.concatenate([[seg_speed[0] if len(seg_speed) else 0.0], seg_speed])
-    velocity = _smooth(speed, 5)
+    m = _motion(t, dist)
     alt = pick(p.alt)
-    time = np.round(t - t[0]).astype(int)
     streams: dict[str, list] = {
-        "time": time.tolist(),
+        "time": np.round(t - t[0]).astype(int).tolist(),
         "latlng": np.column_stack([lat, lon]).round(7).tolist(),
         "distance": dist.round(1).tolist(),
-        "velocity_smooth": velocity.round(2).tolist(),
-        "moving": np.concatenate([[False], moving_seg]).tolist(),
+        "velocity_smooth": m["velocity"].round(2).tolist(),
+        "moving": m["moving"].tolist(),
     }
     if alt is not None:
         grade = np.gradient(_smooth(alt, 5)) / np.maximum(np.gradient(dist), 0.5) * 100
         streams["altitude"] = alt.round(1).tolist()
         streams["grade_smooth"] = np.clip(_smooth(grade, 9), -40, 40).round(1).tolist()
-    for key, arr in (("heartrate", p.hr), ("cadence", p.cad), ("watts", p.watts), ("temp", p.temp)):
-        v = pick(arr)
-        if v is not None:
-            streams[key] = v.round(1).tolist()
-    hr = pick(p.hr)
-    cad = pick(p.cad)
     totals = {
         "distance_m": float(dist[-1]),
-        "moving_s": float(dt[moving_seg].sum()),
+        "moving_s": m["moving_s"],
         "elapsed_s": float(t[-1] - t[0]),
         "elev_gain_m": elevation_gain(alt) if alt is not None else 0.0,
-        "max_speed": float(velocity.max()) if len(velocity) else None,
-        "avg_hr": float(np.mean(hr)) if hr is not None else None,
-        "max_hr": float(np.max(hr)) if hr is not None else None,
-        "avg_cadence": float(np.mean(cad)) if cad is not None else None,
+        "max_speed": m["max_speed"],
     }
+    _sensor_streams(p, sel, streams, totals)
     frame = LocalFrame(float(lat.mean()), float(lon.mean()))
     xy = np.column_stack(frame.to_xy(lat, lon))
     rough = simplify(xy, 3.0)
     rlat, rlon = frame.to_latlon(rough[:, 0], rough[:, 1])
     totals["polyline"] = encode_polyline(list(zip(np.asarray(rlat).tolist(), np.asarray(rlon).tolist())))
+    return streams, totals
+
+
+def indoor_streams(p: Parsed) -> tuple[dict[str, list], dict]:
+    """Streams for a recording without GPS (treadmill, trainer, a gym session with a strap):
+    time plus whatever the sensors saw. Empty if there's nothing worth charting."""
+    if p.t is None or len(p.t) < 2:
+        return {}, {}
+    sel = _ordered(p, np.ones(len(p.t), dtype=bool))
+    if len(sel) < 2 or not any(a is not None and np.isfinite(a[sel]).any() for a in (p.hr, p.cad, p.watts, p.dist)):
+        return {}, {}
+    t = p.t[sel]
+    streams: dict[str, list] = {"time": np.round(t - t[0]).astype(int).tolist()}
+    totals: dict = {"elapsed_s": float(t[-1] - t[0])}
+    dev = _fill(p.dist[sel]) if p.dist is not None else None
+    if dev is not None and dev[-1] - dev[0] > 0:  # footpod or trainer distance
+        dist = np.maximum.accumulate(dev - dev[0])
+        m = _motion(t, dist)
+        streams.update(distance=dist.round(1).tolist(), velocity_smooth=m["velocity"].round(2).tolist(),
+                       moving=m["moving"].tolist())
+        totals.update(distance_m=float(dist[-1]), moving_s=m["moving_s"], max_speed=m["max_speed"])
+    alt = _fill(p.alt[sel]) if p.alt is not None else None
+    if alt is not None:
+        streams["altitude"] = alt.round(1).tolist()
+    _sensor_streams(p, sel, streams, totals)
     return streams, totals
 
 
@@ -248,18 +290,20 @@ def guess_sport(avg_speed: float | None) -> str:
     return "Walk" if avg_speed < 2.0 else "Run" if avg_speed < 5.6 else "Ride"
 
 
-def build(p: Parsed, tz: str | None = None) -> tuple[dict, dict[str, list]]:
+def build(p: Parsed, tz: str | None = None, import_id: str | None = None) -> tuple[dict, dict[str, list]]:
     """An ``activities`` row and its streams for a parsed activity."""
     utc, local = place_in_time(p, tz)
     streams: dict[str, list] = {}
     totals: dict = {}
     if p.has_track:
         streams, totals = track_streams(p)
+    else:
+        streams, totals = indoor_streams(p)
     pick = lambda k: getattr(p, k) if getattr(p, k) is not None else totals.get(k)  # noqa: E731
     distance = pick("distance_m") or 0.0
     moving = pick("moving_s") or pick("elapsed_s") or 0.0
     avg_speed = distance / moving if distance and moving else None
-    sport = p.sport or guess_sport(avg_speed if streams else None)
+    sport = p.sport or guess_sport(avg_speed if "latlng" in streams else None)
     max_speed = totals.get("max_speed")
     row = {
         "source": p.source, "source_id": p.source_id,
@@ -271,6 +315,7 @@ def build(p: Parsed, tz: str | None = None) -> tuple[dict, dict[str, list]]:
         "elapsed_s": float(pick("elapsed_s") or moving), "elev_gain_m": float(pick("elev_gain_m") or 0.0),
         "avg_speed": avg_speed, "max_speed": max_speed,
         "avg_hr": pick("avg_hr"), "max_hr": pick("max_hr"), "avg_cadence": totals.get("avg_cadence"),
+        "import_id": import_id,
         "polyline": totals.get("polyline"),
         "suspect": int(analysis.is_suspect(sport, avg_speed, max_speed)),
         "has_streams": 0, "streams_checked": 1, "has_detail": 1,
@@ -281,19 +326,32 @@ def build(p: Parsed, tz: str | None = None) -> tuple[dict, dict[str, list]]:
     return row, streams
 
 
-def store(conn, p: Parsed, tz: str | None = None) -> str:
-    """Save one activity. Returns 'imported', 'already' (this exact one was imported before)
-    or 'duplicate' (the same activity is already here from another file or source)."""
+def store(conn, p: Parsed, tz: str | None = None, *, import_id: str | None = None,
+          keep_duplicates: bool = False) -> str:
+    """Save one activity. Returns 'imported', 'already' (this exact one was imported before),
+    'merged' (the same activity came in earlier in this import, e.g. a Garmin export's FIT file
+    and its summary) or 'duplicate' (the same activity is already here from somewhere else)."""
     if db.find_activity(conn, p.source, p.source_id):
         return "already"
-    row, streams = build(p, tz)
-    if db.find_overlap(conn, row["start_utc"], row["category"],
-                       exclude_source="strava" if p.source == "strava" else None):
-        return "duplicate"
+    row, streams = build(p, tz, import_id)
+    dup = None if keep_duplicates else db.find_overlap(
+        conn, row["start_utc"], row["category"], exclude_source="strava" if p.source == "strava" else None)
+    if dup:
+        _lend_name(conn, dup, p)
+        return "merged" if import_id and dup["import_id"] == import_id else "duplicate"
     aid = db.upsert_activity(conn, row)
     if streams:
         sync.ingest_streams(conn, db.get_activity(conn, aid), streams)
     return "imported"
+
+
+def _lend_name(conn, existing: dict, p: Parsed) -> None:
+    """A duplicate can still name an activity that only had an automatic name ("Morning Run")."""
+    auto = default_name(existing["sport"], datetime.fromisoformat(existing["start_local"]))
+    if p.name and existing["name"] == auto:
+        with conn:
+            conn.execute("UPDATE activities SET name = ?, description = CASE WHEN description = '' THEN ? "
+                         "ELSE description END WHERE id = ?", (p.name, p.description or "", existing["id"]))
 
 
 # ---------------------------------------------------------------- the whole job
@@ -318,25 +376,44 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", "replace")
 
 
-def import_items(conn, items: list[Item], *, tz: str | None = None,
+def _is_index(it: Item) -> bool:
+    """Files that describe the rest of an export rather than being one activity."""
+    return it.base.lower() == "export.xml" or it.ext == ".csv" or GARMIN_SUMMARIES.search(it.base) is not None
+
+
+GARMIN_SUMMARIES = re.compile(r"summarizedActivities.*\.json$", re.IGNORECASE)
+
+
+def import_items(conn, items: list[Item], *, tz: str | None = None, label: str = "",
+                 keep_duplicates: bool = False,
                  progress: Callable[..., None] = lambda msg, frac=None: None) -> dict:
-    """Import everything recognisable in ``items``. Safe to run again on the same files."""
-    result = {"imported": 0, "already": 0, "duplicates": 0, "ignored": 0, "files": len(items),
-              "errors": []}
+    """Import everything recognisable in ``items`` as one import, which can be removed again
+    with ``remove_import``. Safe to run again on the same files."""
+    import_id = uuid.uuid4().hex[:12]
+    with conn:
+        conn.execute("INSERT INTO imports (id, created_at, label, files) VALUES (?, ?, ?, ?)",
+                     (import_id, datetime.now(timezone.utc).isoformat(timespec="seconds"), label[:300], len(items)))
+    result = {"imported": 0, "already": 0, "duplicates": 0, "merged": 0, "ignored": 0, "files": len(items),
+              "errors": [], "import_id": import_id}
     strava: dict[str, dict] = {}          # archive file name -> activities.csv row
     strava_rows: list[dict] = []
     apple: dict[str, dict] = {}           # route file name -> workout
     apple_rows: list[dict] = []
+    garmin_rows: list[Parsed] = []
     tables: list[Item] = []
     consumed: set[int] = set()
 
     # Pass 1: the index files that describe the rest of an export.
     for i, it in enumerate(items):
-        if it.base.lower() != "export.xml" and it.ext != ".csv":
+        if not _is_index(it):
             continue
         consumed.add(i)
+        problems: list[str] = []
         try:
-            if it.base.lower() == "export.xml":
+            if GARMIN_SUMMARIES.search(it.base):
+                rows, problems = parse_garmin_summaries(it.data(), "Garmin Connect export")
+                garmin_rows += rows
+            elif it.base.lower() == "export.xml":
                 with it.stream() as f:
                     is_apple = b"<HealthData" in f.read(4096)
                 if not is_apple:
@@ -360,8 +437,8 @@ def import_items(conn, items: list[Item], *, tz: str | None = None,
             result["errors"].append(f"{it.name}: {exc}")
 
     def save(p: Parsed) -> None:
-        status = store(conn, p, tz)
-        result[{"imported": "imported", "already": "already", "duplicate": "duplicates"}[status]] += 1
+        status = store(conn, p, tz, import_id=import_id, keep_duplicates=keep_duplicates)
+        result[{"imported": "imported", "already": "already", "duplicate": "duplicates", "merged": "merged"}[status]] += 1
 
     used_strava: set[str] = set()
     used_apple: set[int] = set()
@@ -424,12 +501,42 @@ def import_items(conn, items: list[Item], *, tz: str | None = None,
         for p in rows:
             p.source_id = f"csv:{p.source_id}"
             save(p)
+    # Garmin's summaries last: they add the activities without a FIT file (strength, pool swims…)
+    # and lend their names to the FIT activities already imported above.
+    for p in garmin_rows:
+        save(p)
+    with conn:
+        if result["imported"]:
+            conn.execute("UPDATE imports SET imported = ? WHERE id = ?", (result["imported"], import_id))
+        else:
+            conn.execute("DELETE FROM imports WHERE id = ?", (import_id,))  # nothing to undo
+            result["import_id"] = None
     sync.assign_regions(conn)
     return result
 
 
 def import_paths(conn, paths: Iterable[Path | str], **kw) -> dict:
+    paths = list(paths)
+    kw.setdefault("label", ", ".join(Path(p).name for p in paths))
     return import_items(conn, list(walk(paths)), **kw)
+
+
+def list_imports(conn) -> list[dict]:
+    """Past imports, newest first, with how many of their activities are still here."""
+    return [dict(r) for r in conn.execute(
+        "SELECT i.id, i.created_at, i.label, i.files, COUNT(a.id) AS activities FROM imports i "
+        "LEFT JOIN activities a ON a.import_id = i.id GROUP BY i.id ORDER BY i.created_at DESC, i.rowid DESC")]
+
+
+def remove_import(conn, import_id: str) -> int | None:
+    """Delete an import's activities (and their streams and efforts). None if there's no such import."""
+    if not conn.execute("SELECT 1 FROM imports WHERE id = ?", (import_id,)).fetchone():
+        return None
+    with conn:
+        n = conn.execute("DELETE FROM activities WHERE import_id = ?", (import_id,)).rowcount
+        conn.execute("DELETE FROM imports WHERE id = ?", (import_id,))
+    sync.assign_regions(conn)
+    return n
 
 
 def summary_message(result: dict) -> str:

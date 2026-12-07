@@ -208,3 +208,17 @@ a.btn { text-decoration: none; display: inline-block; }
 .or { display: flex; align-items: center; gap: 12px; color: var(--mute); font: 500 10.5px var(--mono); text-transform: uppercase; letter-spacing: .07em; margin-top: 8px; }
 .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 @media (max-width: 760px) { .sources li { grid-template-columns: 1fr; gap: 2px; } }
+
+/* ---- indoor recordings: charts without a map ---- */
+.indoor-only { display: none; }
+.indoor .indoor-only { display: inline; }
+.indoor .route-only, .indoor .views { display: none !important; }
+.indoor .dock { top: 16px; bottom: auto; }
+@media (max-width: 760px) { .indoor .dock { top: auto; bottom: 16px; } }
+
+.check { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; flex-basis: 100%; }
+.check input { margin: 2px 0 0; accent-color: var(--run); }
+.history { display: grid; gap: 8px; }
+.history ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.history li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 14px; background: var(--surface); }
+.history li > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }

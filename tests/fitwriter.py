@@ -71,8 +71,9 @@ class FitWriter:
 
 
 def make_activity(start: datetime, points: list[tuple[float, float]], *, sport="running", step_s=1,
-                  hr=150, utc_offset_s=-5 * 3600, file_type="activity", altitude=200.0) -> bytes:
-    """An activity FIT file: one record per point, ``step_s`` apart, with distance from the points."""
+                  hr=150, utc_offset_s=-5 * 3600, file_type="activity", altitude=200.0, gps=True) -> bytes:
+    """An activity FIT file: one record per point, ``step_s`` apart, with distance from the points.
+    ``gps=False`` leaves positions out, like a treadmill run measured by a footpod."""
     import math
     w = FitWriter()
     w.write("file_id", type=FILE_TYPES[file_type], manufacturer=255, time_created=fit_time(start))
@@ -82,7 +83,8 @@ def make_activity(start: datetime, points: list[tuple[float, float]], *, sport="
         if prev:
             dist += 6_371_008.8 * math.radians(1) * math.hypot(lat - prev[0], (lon - prev[1]) * math.cos(math.radians(lat)))
         prev = (lat, lon)
-        w.write("record", timestamp=fit_time(start) + i * step_s, lat=semicircles(lat), lon=semicircles(lon),
+        w.write("record", timestamp=fit_time(start) + i * step_s,
+                lat=semicircles(lat) if gps else None, lon=semicircles(lon) if gps else None,
                 altitude=altitude + 0.05 * i, heart_rate=hr, cadence=85, distance=dist)
     end = fit_time(start) + (len(points) - 1) * step_s
     w.write("session", timestamp=end, start_time=fit_time(start), sport=SPORTS[sport], sub_sport=0,

@@ -33,7 +33,10 @@ export const api = {
   categories: async () => (await request("/api/categories")).body,
   sync: async () => (await request("/api/sync", { method: "POST" })).body,
   setUnits: async (value) => (await request(`/api/settings/units${qs({ value })}`, { method: "PUT" })).body,
-  startImport: async (batch, tz) => (await request(`/api/import${qs({ batch, tz: tz || null })}`, { method: "POST" })).body,
+  startImport: async (batch, tz, { label = "", keepDuplicates = false } = {}) =>
+    (await request(`/api/import${qs({ batch, tz: tz || null, label, keep_duplicates: keepDuplicates || null })}`, { method: "POST" })).body,
+  imports: async () => (await request("/api/imports")).body,
+  removeImport: async (id) => (await request(`/api/imports/${encodeURIComponent(id)}`, { method: "DELETE" })).body,
   async uploadFile(batch, path, file) {
     const r = await fetch(`/api/import/files${qs({ batch, path })}`, { method: "PUT", body: file });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `Upload failed (${r.status})`);

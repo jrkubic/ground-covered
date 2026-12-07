@@ -1,8 +1,9 @@
-"""Command line: ``groundcovered setup | sync | import | serve | world | demo | status``."""
+"""Command line: ``groundcovered setup | sync | import | imports | serve | world | demo | status``."""
 from __future__ import annotations
 
 import argparse
 import getpass
+from datetime import datetime
 import sys
 import threading
 import time
@@ -93,7 +94,8 @@ def cmd_import(settings: Settings, args) -> int:
         print(f"Unknown time zone {args.tz!r}; use a name like America/Denver or Europe/Berlin.")
         return 1
     conn = db.open_db(settings.db_path)
-    result = importer.import_paths(conn, args.paths, tz=args.tz, progress=_print_progress)
+    result = importer.import_paths(conn, args.paths, tz=args.tz, progress=_print_progress,
+                                   keep_duplicates=args.keep_duplicates)
     print()
     if result["imported"] and not args.no_place_names:
         _print_progress("Naming places…")
@@ -106,7 +108,28 @@ def cmd_import(settings: Settings, args) -> int:
     if len(result["errors"]) > 20:
         print(f"  …and {len(result['errors']) - 20} more")
     if result["imported"]:
-        print("Run `groundcovered serve` to see them.")
+        print(f"Run `groundcovered serve` to see them. To take this import back out: "
+              f"groundcovered imports --remove {result['import_id']}")
+    return 0
+
+
+def cmd_imports(settings: Settings, args) -> int:
+    from . import importer
+
+    conn = db.open_db(settings.db_path)
+    if args.remove:
+        n = importer.remove_import(conn, args.remove)
+        if n is None:
+            print(f"No import {args.remove}. Run `groundcovered imports` to list them.")
+            return 1
+        print(f"Removed {n} activit{'y' if n == 1 else 'ies'}.")
+        return 0
+    rows = importer.list_imports(conn)
+    if not rows:
+        print("No imports yet. Add files with `groundcovered import PATH`.")
+    for r in rows:
+        when = datetime.fromisoformat(r["created_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+        print(f"{r['id']}  {when}  {r['activities']:>5} activities  {r['label']}")
     return 0
 
 
@@ -200,7 +223,13 @@ def build_parser() -> argparse.ArgumentParser:
                                 "(default: this computer's)")
     s.add_argument("--no-place-names", action="store_true",
                    help="don't look up town names for new regions on OpenStreetMap")
+    s.add_argument("--keep-duplicates", action="store_true",
+                   help="keep activities even if one of the same kind starts within 2 minutes of them")
     s.set_defaults(fn=cmd_import)
+
+    s = sub.add_parser("imports", help="list past imports, or remove one")
+    s.add_argument("--remove", metavar="ID", help="delete the activities that import added")
+    s.set_defaults(fn=cmd_imports)
 
     s = sub.add_parser("serve", help="run the dashboard on localhost")
     s.add_argument("--port", type=int)

@@ -113,3 +113,16 @@ def test_v3_marks_already_downloaded_routes(tmp_path):
     c.commit()
     db.migrate(c)
     assert [r[0] for r in c.execute("SELECT streams_checked FROM activities ORDER BY source_id")] == [1, 1, 0]
+
+
+def test_v4_adds_import_records(tmp_path):
+    c = db.connect(tmp_path / "v3.db")
+    c.executescript(db._SCHEMA_V1)
+    db._v2_category(c)
+    c.executescript(db._SCHEMA_V3)
+    c.execute("PRAGMA user_version = 3")
+    c.execute("INSERT INTO activities (source, source_id, start_utc, start_local) VALUES ('strava', '1', 'x', 'x')")
+    c.commit()
+    db.migrate(c)
+    assert c.execute("SELECT import_id FROM activities").fetchone()[0] is None
+    assert c.execute("SELECT COUNT(*) FROM imports").fetchone()[0] == 0

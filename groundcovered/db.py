@@ -12,13 +12,13 @@ from pathlib import Path
 
 import numpy as np
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 ACTIVITY_COLUMNS = (
     "source", "source_id", "name", "description", "sport", "category", "start_utc", "start_local",
     "timezone", "location", "distance_m", "moving_s", "elapsed_s", "elev_gain_m", "avg_speed",
     "max_speed", "avg_hr", "max_hr", "avg_cadence", "gear_id", "polyline", "region_id",
-    "suspect", "has_streams", "streams_checked", "has_detail", "raw_json", "synced_at",
+    "suspect", "has_streams", "streams_checked", "has_detail", "raw_json", "synced_at", "import_id",
 )
 
 STREAM_DTYPES = {
@@ -123,7 +123,20 @@ ALTER TABLE activities ADD COLUMN streams_checked INTEGER NOT NULL DEFAULT 0;
 UPDATE activities SET streams_checked = 1 WHERE has_streams = 1 OR has_detail = 1;
 """
 
-MIGRATIONS = {1: _SCHEMA_V1, 2: _v2_category, 3: _SCHEMA_V3}
+_SCHEMA_V4 = """
+-- v4: each file import is a record, so a whole import can be removed again.
+CREATE TABLE imports (
+  id          TEXT PRIMARY KEY,
+  created_at  TEXT NOT NULL,
+  label       TEXT NOT NULL DEFAULT '',
+  files       INTEGER NOT NULL DEFAULT 0,
+  imported    INTEGER NOT NULL DEFAULT 0
+);
+ALTER TABLE activities ADD COLUMN import_id TEXT REFERENCES imports(id) ON DELETE SET NULL;
+CREATE INDEX activities_import ON activities(import_id);
+"""
+
+MIGRATIONS = {1: _SCHEMA_V1, 2: _v2_category, 3: _SCHEMA_V3, 4: _SCHEMA_V4}
 
 
 def connect(path: Path | str) -> sqlite3.Connection:
