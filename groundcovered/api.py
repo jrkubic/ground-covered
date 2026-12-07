@@ -215,7 +215,7 @@ def create_app(settings: Settings, *, http_factory: Callable[[], httpx.Client] =
         return {"path": "/".join(parts), "bytes": size}
 
     @app.post("/api/import")
-    def start_import(batch: str, tz: str | None = None):
+    def start_import(batch: str, tz: str | None = None, label: str = "", keep_duplicates: bool = False):
         folder = batch_dir(batch)
         if not folder.exists():
             raise HTTPException(400, "Nothing was uploaded for this import.")
@@ -225,7 +225,9 @@ def create_app(settings: Settings, *, http_factory: Callable[[], httpx.Client] =
         def work(report):
             c = db.open_db(settings.db_path)
             try:
-                result = importer.import_paths(c, [folder], tz=importer.valid_zone(tz), progress=report)
+                result = importer.import_paths(c, [folder], tz=importer.valid_zone(tz), progress=report,
+                                               label=label or "Files added in the browser",
+                                               keep_duplicates=keep_duplicates)
                 if result["imported"]:
                     report("Naming places…")
                     with http_factory() as http:
@@ -239,6 +241,21 @@ def create_app(settings: Settings, *, http_factory: Callable[[], httpx.Client] =
         started = jobs.start("import", work)
         return JSONResponse(jobs.get("import"), status_code=202 if started else 409)
 
+    @app.get("/api/imports")
+    def imports():
+        with conn() as c:
+            return importer.list_imports(c)
+
+    @app.delete("/api/imports/{import_id}")
+    def remove_import(import_id: str):
+        if jobs.get("import").get("status") == "running" or jobs.get("sync").get("status") == "running":
+            raise HTTPException(409, "Wait for the running import or sync to finish.")
+        with conn() as c:
+            removed = importer.remove_import(c, import_id)
+        if removed is None:
+            raise HTTPException(404, "No such import.")
+        return {"removed": removed}
+
     @app.get("/api/import/template.csv")
     def import_template():
         return Response(importer.CSV_TEMPLATE, media_type="text/csv",
@@ -247,9 +264,11 @@ def create_app(settings: Settings, *, http_factory: Callable[[], httpx.Client] =
     # ---- activities -------------------------------------------------------------
 
     def activity_summary(r) -> dict:
-        return {k: r[k] for k in ("id", "source", "source_id", "name", "sport", "category", "start_local", "location",
-                                  "distance_m", "moving_s", "elapsed_s", "elev_gain_m", "avg_speed",
-                                  "max_speed", "avg_hr", "region_id", "suspect", "has_streams")}
+        out = {k: r[k] for k in ("id", "source", "source_id", "name", "sport", "category", "start_local", "location",
+                                 "distance_m", "moving_s", "elapsed_s", "elev_gain_m", "avg_speed",
+                                 "max_speed", "avg_hr", "region_id", "suspect", "has_streams")}
+        out["has_route"] = bool(r["polyline"])
+        return out
 
     @app.get("/api/activities")
     def activities(region: int | None = None, sport: list[str] | None = Query(None),
@@ -292,7 +311,8 @@ def create_app(settings: Settings, *, http_factory: Callable[[], httpx.Client] =
                 "SELECT distance_m, label, elapsed_s, start_idx, end_idx FROM best_efforts "
                 "WHERE activity_id = ? ORDER BY distance_m", (activity_id,))]
             nav = lambda op, order: c.execute(
-                f"SELECT id FROM activities WHERE has_streams = 1 AND start_utc {op} ? ORDER BY start_utc {order} LIMIT 1",
+                f"SELECT id FROM activities WHERE has_streams = 1 AND (region_id IS NOT NULL OR polyline IS NULL) "
+                f"AND start_utc {op} ? ORDER BY start_utc {order} LIMIT 1",
                 (r["start_utc"],)).fetchone()
             prev, nxt = nav("<", "DESC"), nav(">", "ASC")
             out["prev_id"], out["next_id"] = (prev[0] if prev else None), (nxt[0] if nxt else None)

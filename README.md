@@ -72,7 +72,7 @@ groundcovered import morning.fit evening.gpx gym.csv --tz Europe/Berlin
 
 | From | How to get it | What comes in |
 |---|---|---|
-| Garmin Connect | Account → Data Management → Export Your Data | every FIT activity (zips inside zips are fine) |
+| Garmin Connect | Account → Data Management → Export Your Data | every FIT activity (zips inside zips are fine), with Garmin's names, plus strength, pool and other sessions from its activity summaries |
 | Strava archive | Settings → My Account → Download or Delete Your Account → Request Your Archive | routes, names, descriptions, gym sessions and manual entries; keeps Strava's ids, so connecting Strava later fills in rather than duplicates |
 | Apple Health | Health app → your picture → Export All Health Data | every workout, with its route when there is one |
 | Coros, Suunto, Wahoo, Polar, Zwift, Google Fit (Takeout)… | their GPX, TCX or FIT activity files | one activity per file |
@@ -103,7 +103,21 @@ date,sport,name,duration,distance_km,elevation_gain_m,avg_hr,notes
 **Duplicates.** Each activity is kept once. Importing the same file again does nothing, and an
 activity starting within two minutes of one already stored (same kind) is treated as the same one,
 whichever source brought it first: your watch's FIT file and Strava's copy of the same run don't
-double up, and neither do a Garmin export and a Strava sync.
+double up, and neither do a Garmin export and a Strava sync. A copy that's skipped can still name
+an activity that only had an automatic one ("Morning Run"). Two genuinely separate sessions that
+start that close together? Tick "keep activities…" on the page, or `--keep-duplicates`.
+
+**Undo.** Every import is listed under **Past imports** on the Add data page, with a Remove
+button that takes out exactly what it added. From the command line: `groundcovered imports` lists
+them and `groundcovered imports --remove ID` removes one. Your files are never touched.
+
+**Indoors.** Treadmill runs, trainer rides and gym sessions with a heart-rate strap keep their
+heart rate, cadence, power and pace traces; the Activity view charts them over time instead of on
+the map. Best efforts only come from GPS, so a footpod's guess never becomes a record.
+
+| Undo an import | A treadmill run, charted |
+|---|---|
+| ![Past imports](docs/screenshots/import-history.png) | ![Indoor activity](docs/screenshots/activity-indoor.png) |
 
 **Times.** FIT files and Apple Health record the local time; GPX and TCX only record UTC, so they're
 shown in your computer's time zone (or `--tz`). **Places.** Imported files don't name their town, so

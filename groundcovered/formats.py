@@ -1,4 +1,4 @@
-"""Readers for activity files: GPX, TCX, FIT, CSV tables, Strava and Apple Health exports.
+"""Readers for activity files: GPX, TCX, FIT, CSV tables, Strava, Garmin and Apple Health exports.
 
 Every reader returns ``Parsed`` activities: a start time, a sport, and either per-point
 samples (a recorded track) or just totals (a manual entry, a gym session, a CSV row).
@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -78,6 +79,7 @@ _SPORT_WORDS = {
     "gravel_cycling": "GravelRide", "gravel": "GravelRide", "e_biking": "EBikeRide", "e_bike_fitness": "EBikeRide",
     "indoor_cycling": "VirtualRide", "virtual_activity": "VirtualRide", "spin": "VirtualRide",
     "training": "Workout", "workout": "Workout", "fitness_equipment": "Workout", "cardio_training": "Workout",
+    "indoor_cardio": "Workout", "cardio": "Workout", "treadmill_running": "Run", "indoor_running": "Run",
     "strength_training": "WeightTraining", "strength": "WeightTraining", "weights": "WeightTraining",
     "weight_training": "WeightTraining", "traditional_strength_training": "WeightTraining",
     "functional_strength_training": "WeightTraining", "gym": "WeightTraining", "lifting": "WeightTraining",
@@ -525,6 +527,55 @@ def _strava_row(headers: list[str], row: list[str]) -> dict:
         "avg_hr": _none_if_nan(d.get("Average Heart Rate")),
         "max_hr": _none_if_nan(first.get("Max Heart Rate")),
     }
+
+
+# ---------------------------------------------------------------- Garmin Connect export summaries
+
+def parse_garmin_summaries(data: bytes, origin: str = "") -> tuple[list[Parsed], list[str]]:
+    """``*_summarizedActivities.json`` from a Garmin Connect export: every activity, including
+    the ones with no FIT file in the export (strength, pool swims, manual entries)."""
+    doc = json.loads(data)
+    acts: list[dict] = []
+    for block in doc if isinstance(doc, list) else [doc]:
+        if isinstance(block, dict):
+            acts += block.get("summarizedActivitiesExport") or []
+    if not acts:
+        raise NotActivity("no activities in this Garmin summary file")
+    out, problems = [], []
+    for a in acts:
+        try:
+            out.append(_garmin_activity(a, origin))
+        except (KeyError, TypeError, ValueError) as exc:
+            problems.append(f"activity {a.get('activityId', '?')}: {exc}")
+    return out, problems
+
+
+def _garmin_activity(a: dict, origin: str) -> Parsed:
+    gmt = float(a["startTimeGmt"])  # epoch milliseconds
+    start = datetime.fromtimestamp(gmt / 1000, timezone.utc)
+    local = a.get("startTimeLocal")  # the local wall clock, written as if it were UTC
+    offset = int(round((float(local) - gmt) / 1000 / 900) * 900) if local is not None else None
+    # Garmin writes durations in milliseconds and lengths in centimetres; tolerate seconds and
+    # metres too, since nothing in the file says which.
+    elapsed_raw = _f(a.get("elapsedDuration") or a.get("duration"))
+    t_scale = 1000 if elapsed_raw > 20_000 else 1  # "20,000 seconds" of anything is unlikely; ms it is
+    elapsed = elapsed_raw / t_scale if math.isfinite(elapsed_raw) else None
+    moving_raw = _f(a.get("movingDuration") or a.get("duration"))
+    moving = moving_raw / t_scale if math.isfinite(moving_raw) else elapsed
+    dist_raw = _f(a.get("distance"))
+    dist_raw = dist_raw if math.isfinite(dist_raw) else 0.0
+    cm = not dist_raw or (moving and dist_raw / moving > 30)  # faster than 30 m/s: those were centimetres
+    length = 100.0 if cm else 1.0
+    kind = a.get("activityType")
+    kind = kind.get("typeKey") if isinstance(kind, dict) else kind
+    elev = _f(a.get("elevationGain"))
+    return Parsed(start=start, local_offset_s=offset, fmt="garmin", origin=origin,
+                  sport=sport_name(kind, a.get("sportType")) or "Workout",
+                  name=(a.get("name") or "").strip(), description=(a.get("description") or "").strip(),
+                  distance_m=dist_raw / length or None, moving_s=moving, elapsed_s=elapsed,
+                  elev_gain_m=elev / length if math.isfinite(elev) else None,
+                  avg_hr=_none_if_nan(a.get("avgHr")), max_hr=_none_if_nan(a.get("maxHr")),
+                  source="garmin", source_id=str(a["activityId"]))
 
 
 # ---------------------------------------------------------------- Apple Health export.xml

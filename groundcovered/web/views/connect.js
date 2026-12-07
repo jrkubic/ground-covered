@@ -50,7 +50,11 @@ export function mount(el, { status, params, app }) {
     <div class="opts">
       <span class="note">Files that don't record a time zone are read as <b>${esc(tz || "this computer's time zone")}</b>.</span>
       <span class="seg" role="group" aria-label="Units"><button type="button" data-u="imperial">Miles</button><button type="button" data-u="metric">Kilometres</button></span>
+      <label class="note check"><input type="checkbox" id="keepDup"> Keep activities even when one of the same kind starts within 2 minutes
+        (two separate sessions back to back, not one recorded twice)</label>
     </div>
+
+    <section id="history" class="history" hidden></section>
 
     <div class="or"><span>${status?.connected ? "Strava" : "or keep syncing from Strava"}</span></div>
     ${status?.connected ? `<p class="note">Connected to Strava${status.athlete?.name ? ` as ${esc(status.athlete.name)}` : ""}. New activities arrive with the Sync button.</p>`
@@ -118,7 +122,9 @@ export function mount(el, { status, params, app }) {
           setProgress(sent / total * 0.3, `Reading files ${done}/${files.length}`);
         }
       }));
-      let job = await api.startImport(batch, tz);
+      const tops = [...new Set(files.map((f) => f.path.split("/")[0]))];
+      const label = tops.slice(0, 3).join(", ") + (tops.length > 3 ? ` and ${tops.length - 3} more` : "");
+      let job = await api.startImport(batch, tz, { label, keepDuplicates: $("#keepDup").checked });
       while (alive && job.status === "running") {
         setProgress(0.3 + 0.7 * (job.frac || 0), job.message);
         await new Promise((r) => setTimeout(r, 600));
@@ -128,6 +134,7 @@ export function mount(el, { status, params, app }) {
       if (job.status === "error") throw new Error(job.message);
       showResult(job);
       await app.refresh(true);
+      renderHistory();
     } catch (e) {
       setProgress(null);
       resultEl.innerHTML = `<p class="note warn">Import failed: ${esc(e.message)}</p>`;
@@ -148,7 +155,40 @@ export function mount(el, { status, params, app }) {
       </div>`;
   }
 
+  // ---- past imports, each removable
+  async function renderHistory() {
+    const host = $("#history");
+    let list = [];
+    try { list = await api.imports(); } catch { /* older server: no history */ }
+    if (!alive) return;
+    host.hidden = !list.length;
+    host.innerHTML = `<span class="label">Past imports</span>
+      <ul>${list.map((r) => `<li>
+        <span><b>${esc(r.label || "Files")}</b><span class="note">${fmtWhen(r.created_at)} · ${r.activities} activit${r.activities === 1 ? "y" : "ies"} · ${r.files} file${r.files === 1 ? "" : "s"}</span></span>
+        <button class="btn" type="button" data-remove="${esc(r.id)}" data-n="${r.activities}">Remove</button></li>`).join("")}</ul>`;
+  }
+  $("#history").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-remove]");
+    if (!b || busy) return;
+    const n = +b.dataset.n;
+    if (!confirm(`Remove the ${n} activit${n === 1 ? "y" : "ies"} this import added? Files on your computer aren't touched; you can import them again.`)) return;
+    b.disabled = true;
+    try {
+      const r = await api.removeImport(b.dataset.remove);
+      resultEl.innerHTML = `<div class="result"><b>Removed ${r.removed} activit${r.removed === 1 ? "y" : "ies"}.</b></div>`;
+      await app.refresh(true);
+    } catch (err) {
+      resultEl.innerHTML = `<p class="note warn">Couldn't remove it: ${esc(err.message)}</p>`;
+    }
+    renderHistory();
+  });
+  renderHistory();
+
   return () => { alive = false; };
+}
+
+function fmtWhen(iso) {
+  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 // Folder drops: walk the directory tree, keeping relative paths so exports stay recognisable.

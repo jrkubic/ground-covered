@@ -38,3 +38,17 @@ def test_cli_survives_legacy_console_encoding(monkeypatch):
     sys.stdout.flush()
     # cp1252 has an ellipsis but no arrow, which must degrade to "?" instead of crashing.
     assert "Listing activities… ? done".encode("cp1252") in raw.getvalue()
+
+
+def test_import_list_and_remove(tmp_path, capsys):
+    from groundcovered import cli
+    log = tmp_path / "log.csv"
+    log.write_text("date,sport,duration\n2026-11-05 18:00,Yoga,1h\n2026-11-06 18:00,Yoga,45 min\n")
+    assert cli.main(["import", str(log), "--no-place-names", "--tz", "UTC"]) == 0
+    assert "Imported 2 activities." in capsys.readouterr().out
+    assert cli.main(["imports"]) == 0
+    line = capsys.readouterr().out.strip()
+    assert line.endswith("2 activities  log.csv")
+    assert cli.main(["imports", "--remove", line.split()[0]]) == 0
+    assert "Removed 2 activities." in capsys.readouterr().out
+    assert cli.main(["imports", "--remove", "nope"]) == 1

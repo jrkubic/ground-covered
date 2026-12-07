@@ -1,5 +1,6 @@
 // Activity view: one run on the 3D world, coloured by pace / grade / elevation / heart
 // rate, with a linked profile chart. Hover or play moves the runner along the route.
+// Recordings without GPS (treadmill, trainer, a gym session with a strap) get the charts alone.
 import * as THREE from "three";
 import { api } from "../lib/api.js";
 import { createWorld } from "../lib/world.js";
@@ -35,23 +36,24 @@ export async function mount(el, { stage, args }) {
   </div>
   <section class="panel dock" aria-label="Profile">
     <div class="dock-head">
-      <div class="row" style="gap:10px">
+      <span class="label indoor-only">Recorded indoors · no route to map</span>
+      <div class="row route-only" style="gap:10px">
         <button class="play" id="play" style="width:34px;height:34px" aria-label="Play the run"><svg viewBox="0 0 16 16" id="playIcon"><path d="M3 1.5v13l11-6.5z"/></svg></button>
         <span class="label">Colour by</span>
         <span class="seg" id="modes" role="group" aria-label="Colour route by">
           <button data-mode="pace" aria-pressed="true">Pace</button><button data-mode="grade">Grade</button>
           <button data-mode="elevation">Elevation</button><button data-mode="heartrate">Heart rate</button></span>
       </div>
-      <div class="row" style="gap:8px"><span class="ramp-lbl" id="rampLo"></span><span id="rampBar" style="width:140px;height:8px;border-radius:4px"></span><span class="ramp-lbl" id="rampHi"></span></div>
+      <div class="row route-only" style="gap:8px"><span class="ramp-lbl" id="rampLo"></span><span id="rampBar" style="width:140px;height:8px;border-radius:4px"></span><span class="ramp-lbl" id="rampHi"></span></div>
     </div>
     <div class="chart" id="profile" style="height:170px"></div>
   </section>
   <div class="overlay-msg" id="loading" hidden><div class="panel"><b>Building the 3D world…</b><div class="bar"><i id="loadBar"></i></div><span class="note" id="loadMsg"></span></div></div>`;
   const $ = (s) => el.querySelector(s);
 
-  const all = (await api.activities()).filter((a) => a.has_streams && a.region_id);
+  const all = (await api.activities()).filter((a) => a.has_streams && (a.region_id || !a.has_route));
   if (!all.length) {
-    el.innerHTML = `<div class="page"><div class="empty">No activities with routes yet. <a class="link" href="#/import">Add some</a>.</div></div>`;
+    el.innerHTML = `<div class="page"><div class="empty">No recorded activities yet. <a class="link" href="#/import">Add some</a>.</div></div>`;
     stage.setContent(null);
     stage.show(false);
     return;
@@ -66,6 +68,10 @@ export async function mount(el, { stage, args }) {
     history.replaceState(null, "", `#/activity/${id}`);
     $("#pick").value = id;
     const [detail, st] = await Promise.all([api.activity(id), api.streams(id)]);
+    if (!alive) return;
+    if (!st.latlng) return loadIndoor(id, detail, st);
+    el.classList.remove("indoor");
+    stage.show(true);
     let world = worldCache.get(detail.region_id);
     if (!world) {
       const loading = $("#loading");
@@ -104,6 +110,20 @@ export async function mount(el, { stage, args }) {
     const frame = (now) => { W.updateLabels(now); tick(now); placeMarkers(); };
     frame.resize = () => { A.lines?.resize(); A.seg?.resize(); drawProfile(); };
     stage.onFrame(frame);
+    renderInfo();
+    drawProfile();
+    $("#prev").disabled = !detail.prev_id;
+    $("#next").disabled = !detail.next_id;
+  }
+
+  function loadIndoor(id, detail, st) {
+    el.classList.add("indoor");
+    stage.setContent(null);
+    stage.show(false);
+    const time = Float64Array.from(st.time || [], (t) => t - (st.time?.[0] || 0));
+    const dist = st.distance ? Float64Array.from(st.distance) : new Float64Array(st.n);
+    A = { id, detail, st, n: st.n, cat: cats.get(detail.category), indoor: true, time, dist,
+      series: deriveIndoor(st), lines: null };
     renderInfo();
     drawProfile();
     $("#prev").disabled = !detail.prev_id;
@@ -149,7 +169,7 @@ export async function mount(el, { stage, args }) {
   }
 
   function runnerAtIndex(i) {
-    if (!A) return;
+    if (!A || A.indoor) return;
     const frac = A.dist[i] / A.dist[A.n - 1];
     A.lines.placeRunner(0, frac);
   }
@@ -157,7 +177,7 @@ export async function mount(el, { stage, args }) {
   // ---- play
   let lastT = 0;
   function tick(now) {
-    if (!S.playing || !A) return;
+    if (!S.playing || !A || A.indoor) return;
     const dt = Math.min(0.1, (now - lastT) / 1000);
     lastT = now;
     S.t = Math.min(1, S.t + dt / PLAY_SECONDS);
@@ -174,7 +194,7 @@ export async function mount(el, { stage, args }) {
   function stopPlay() {
     S.playing = false;
     $("#playIcon").innerHTML = '<path d="M3 1.5v13l11-6.5z"/>';
-    if (A && S.t >= 1) { A.lines.setCut(1); A.lines.hideRunner(); }
+    if (A?.lines && S.t >= 1) { A.lines.setCut(1); A.lines.hideRunner(); }
   }
   const indexAtFrac = (f) => {
     const d = f * A.dist[A.n - 1];
@@ -208,7 +228,8 @@ export async function mount(el, { stage, args }) {
         <span class="label">Best efforts in this ${esc(A.cat.noun)}</span>
         ${efforts.length ? `<table class="data" id="efforts"><thead><tr><th>Distance</th><th>Time</th><th>${A.cat.measure === "speed" ? "Speed" : "Pace"}</th></tr></thead><tbody>
           ${efforts.map((e, i) => `<tr data-i="${i}" tabindex="0"><td>${esc(e.label)}</td><td>${fmtDur(e.elapsed_s)}</td><td>${fmtRate(A.cat.measure, e.distance_m / e.elapsed_s)}</td></tr>`).join("")}
-        </tbody></table><p class="note">Hover an effort to see where it happened.</p>` : `<p class="note">${A.cat.has_efforts ? "Too short for a standard distance." : "No standard distances for this kind of activity."}</p>`}
+        </tbody></table><p class="note">Hover an effort to see where it happened.</p>` : `<p class="note">${A.indoor && A.cat.has_efforts ? "Best efforts come from GPS, so indoor recordings don't set any."
+          : A.cat.has_efforts ? "Too short for a standard distance." : "No standard distances for this kind of activity."}</p>`}
       </div>`;
     const tb = $("#efforts");
     if (tb) {
@@ -243,17 +264,14 @@ export async function mount(el, { stage, args }) {
     const host = $("#profile");
     host.replaceChildren();
     tip = createTooltip(host);
-    const w = widthOf(host, 320), h = 170, padL = 74, padR = 12, rowH = 62, gap = 18, top = 6;
-    const s = svg("svg", { viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": "Elevation and pace along the route" }, host);
-    const dmax = units.d(A.dist[A.n - 1]);
-    const x = linear([0, dmax], [padL, w - padR]);
-    const xs = (i) => x(units.d(A.dist[i]));
-    const rows = [
-      { key: "elevation", label: units.elev, vals: A.series.elevation.map((v) => units.e(v)), area: true, color: "#63c7d8" },
-      A.cat.measure === "speed"
-        ? { key: "speed", label: units.speed, vals: A.series.speed, color: A.cat.glow }
-        : { key: "pace", label: units.pace, vals: A.series.pace, invert: true, color: "#ff7448" },
-    ];
+    const rows = profileRows();
+    const padL = 74, padR = 12, rowH = 62, gap = 18, top = 6;
+    const w = widthOf(host, 320), h = top + rows.length * rowH + (rows.length - 1) * gap + 22;
+    host.style.height = `${h}px`;
+    const s = svg("svg", { viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": A.indoor ? "Sensor traces over time" : "Elevation and pace along the route" }, host);
+    const amax = axisAt(A.n - 1);
+    const x = linear([0, amax || 1], [padL, w - padR]);
+    const xs = (i) => x(axisAt(i));
     rows.forEach((row, r) => {
       const y0 = top + r * (rowH + gap), y1 = y0 + rowH;
       const v = row.vals.filter((q) => q != null && isFinite(q));
@@ -281,26 +299,51 @@ export async function mount(el, { stage, args }) {
         svg("rect", { x: xs(a), y: y0, width: Math.max(2, xs(b) - xs(a)), height: rowH, fill: "#e4ece7", "fill-opacity": 0.08 }, s);
       }
     });
-    const ticks = niceTicks(0, dmax, Math.max(3, Math.floor(w / 110)));
+    const ticks = niceTicks(0, amax, Math.max(3, Math.floor(w / 110)));
     ticks.forEach((t) => {
       const tx = svg("text", { x: x(t), y: h - 2, "text-anchor": "middle" }, s);
-      tx.textContent = `${t} ${units.dist}`;
+      tx.textContent = `${t} ${A.indoor ? "min" : units.dist}`;
     });
-    const cur = svg("line", { y1: top, y2: top + 2 * rowH + gap, stroke: "#e4ece7", "stroke-opacity": 0.6, "stroke-width": 1, visibility: "hidden" }, s);
+    const cur = svg("line", { y1: top, y2: top + rows.length * rowH + (rows.length - 1) * gap, stroke: "#e4ece7", "stroke-opacity": 0.6, "stroke-width": 1, visibility: "hidden" }, s);
     const dots = rows.map((row) => svg("circle", { r: 4, fill: row.color, stroke: "#0f1718", "stroke-width": 2, visibility: "hidden" }, s));
     cursorEls = { cur, dots, rows, xs, top, rowH, gap, padL, padR, w, x };
     const hit = svg("rect", { x: padL, y: 0, width: w - padL - padR, height: h, fill: "transparent", style: "cursor:crosshair" }, s);
     hit.addEventListener("pointermove", (e) => {
       const r = s.getBoundingClientRect();
       const px = ((e.clientX - r.left) / r.width) * w;
-      const dd = x.invert(px) * units.distPerUnit();
+      const target = x.invert(px);
       let i = 0, hi2 = A.n - 1;
-      while (i < hi2) { const m = (i + hi2) >> 1; if (A.dist[m] < dd) i = m + 1; else hi2 = m; }
+      while (i < hi2) { const m = (i + hi2) >> 1; if (axisAt(m) < target) i = m + 1; else hi2 = m; }
       stopPlay();
       drawCursor(i, e.clientX - host.getBoundingClientRect().left, e.clientY - host.getBoundingClientRect().top);
       runnerAtIndex(i);
     });
-    hit.addEventListener("pointerleave", () => { cur.setAttribute("visibility", "hidden"); dots.forEach((d) => d.setAttribute("visibility", "hidden")); tip.hide(); A.lines.hideRunner(); });
+    hit.addEventListener("pointerleave", () => { cur.setAttribute("visibility", "hidden"); dots.forEach((d) => d.setAttribute("visibility", "hidden")); tip.hide(); A.lines?.hideRunner(); });
+  }
+
+  // Outdoors: distance along the route. Indoors: minutes since the start.
+  const axisAt = (i) => (A.indoor ? A.time[i] / 60 : units.d(A.dist[i]));
+
+  function profileRows() {
+    const fast = A.cat.measure === "speed"
+      ? { key: "speed", label: units.speed, vals: A.series.speed, color: A.cat.glow, fmt: (v) => `${v.toFixed(1)} ${units.speed}`, name: "Speed" }
+      : { key: "pace", label: units.pace, vals: A.series.pace, invert: true, color: "#ff7448", fmt: (v) => fmtPace(v), name: "Pace" };
+    if (!A.indoor) {
+      return [{ key: "elevation", label: units.elev, vals: A.series.elevation.map((v) => units.e(v)), area: true, color: "#63c7d8", fmt: (v) => `${Math.round(v)} ${units.elev}`, name: "Elev" }, fast];
+    }
+    const s = A.series;
+    const has = (v) => v && v.some((q) => q != null && isFinite(q) && q > 0);
+    const rows = [];
+    if (has(fast.vals)) rows.push(fast);
+    if (has(s.heartrate)) rows.push({ key: "heartrate", label: "bpm", vals: s.heartrate, color: "#d23d5a", fmt: (v) => `${Math.round(v)} bpm`, name: "Heart rate" });
+    if (has(s.watts)) rows.push({ key: "watts", label: "W", vals: s.watts, color: "#d9b44a", fmt: (v) => `${Math.round(v)} W`, name: "Power" });
+    else if (has(s.cadence)) {
+      // Watches count running cadence per leg; steps per minute is both legs.
+      const foot = A.cat.measure === "pace", per = foot ? "spm" : "rpm";
+      rows.push({ key: "cadence", label: per, vals: foot ? s.cadence.map((v) => v * 2) : s.cadence, color: "#63c7d8",
+        fmt: (v) => `${Math.round(v)} ${per}`, name: "Cadence" });
+    }
+    return rows.length ? rows : [{ key: "none", label: "", vals: new Array(A.n).fill(0), color: "#6f7d78", fmt: () => "—", name: "" }];
   }
 
   function drawCursor(i, tx, ty) {
@@ -321,6 +364,12 @@ export async function mount(el, { stage, args }) {
       c.dots[r].setAttribute("cx", xx); c.dots[r].setAttribute("cy", Math.min(y0 + c.rowH, Math.max(y0, y(val)))); c.dots[r].setAttribute("visibility", "visible");
     });
     const s = A.series;
+    if (A.indoor) {
+      const html = `<b>${fmtDur(A.time[i])}</b>${A.st.distance ? ` · ${fmtDist(A.dist[i])}` : ""}<br>` +
+        c.rows.map((row) => `<span class="k">${row.name}</span> ${row.vals[i] != null && isFinite(row.vals[i]) ? row.fmt(row.vals[i]) : "—"}`).join(" &nbsp; ");
+      if (tx != null) tip.show(html, tx, ty); else tip.show(html, xx, 10);
+      return;
+    }
     const html = `<b>${fmtDist(A.dist[i])}</b> · ${fmtDur(A.st.time ? A.st.time[i] - A.st.time[0] : 0)}<br>
       ${A.cat.measure === "speed" ? `<span class="k">Speed</span> ${s.speed[i] != null ? s.speed[i].toFixed(1) + " " + units.speed : "—"}` : `<span class="k">Pace</span> ${fmtPace(s.pace[i])}`} &nbsp; <span class="k">Elev</span> ${fmtElev(s.elevation[i])}
       ${s.grade ? `&nbsp; <span class="k">Grade</span> ${s.grade[i].toFixed(1)}%` : ""}${s.heartrate ? `<br><span class="k">Heart rate</span> ${Math.round(s.heartrate[i])} bpm` : ""}`;
@@ -356,9 +405,11 @@ export async function mount(el, { stage, args }) {
     buildLines();
   });
 
+  const onResize = () => A?.indoor && drawProfile();
+  addEventListener("resize", onResize);
   const first = all.find((a) => String(a.id) === args[0]) || all[0];
   await load(first.id);
-  return () => { alive = false; stopPlay(); markers.forEach((m) => m.remove()); };
+  return () => { alive = false; stopPlay(); markers.forEach((m) => m.remove()); removeEventListener("resize", onResize); };
 }
 
 // ---------------------------------------------------------------------------------
@@ -397,6 +448,20 @@ function derive(st, dist) {
     elevation,
     grade: st.grade ? smooth(Array.from(st.grade), 7) : null,
     heartrate: st.heartrate && st.heartrate.some((h) => h > 0) ? Array.from(st.heartrate) : null,
+  };
+}
+
+function deriveIndoor(st) {
+  const sv = st.velocity ? smooth(Array.from(st.velocity), 15) : null;
+  const some = (a) => (a && a.some((v) => v > 0) ? Array.from(a) : null);
+  return {
+    pace: sv ? sv.map((s) => (s > 0.7 ? units.paceSec(s) : null)) : null,
+    speed: sv ? sv.map((s) => (s > 0.3 ? units.spd(s) : null)) : null,
+    heartrate: some(st.heartrate),
+    watts: some(st.watts),
+    cadence: some(st.cadence),
+    elevation: null,
+    grade: null,
   };
 }
 

@@ -128,7 +128,7 @@ def test_reimport_and_same_activity_from_two_files(conn, tmp_path):
     (tmp_path / "a.gpx").write_bytes(gpx(line(200)))
     (tmp_path / "a.fit").write_bytes(make_activity(START + timedelta(seconds=20), line(200)))
     first = importer.import_paths(conn, [tmp_path])
-    assert first["imported"] == 1 and first["duplicates"] == 1
+    assert first["imported"] == 1 and first["merged"] == 1  # two copies in one import: not "already here"
     again = importer.import_paths(conn, [tmp_path])
     assert again["imported"] == 0 and again["already"] + again["duplicates"] == 2
     assert len(rows(conn)) == 1
@@ -324,3 +324,97 @@ def test_broken_index_files_are_reported_not_fatal(conn, tmp_path):
 def test_unknown_time_zones_fall_back_to_the_computers():
     assert importer.valid_zone("Europe/Berlin") == "Europe/Berlin"
     assert importer.valid_zone("Mars/Olympus_Mons") is None and importer.valid_zone("") is None
+
+
+# ---------------------------------------------------------------- follow-ups: undo, indoor, Garmin, duplicates
+
+def test_an_import_can_be_removed_again(conn, tmp_path):
+    (tmp_path / "a.gpx").write_bytes(gpx(line(300)))
+    (tmp_path / "log.csv").write_text("date,sport,duration\n2026-11-05 18:00,Yoga,1h\n")
+    result = importer.import_paths(conn, [tmp_path], label="my files")
+    (listed,) = importer.list_imports(conn)
+    assert (listed["id"], listed["label"], listed["activities"], listed["files"]) == (result["import_id"], "my files", 2, 2)
+    assert conn.execute("SELECT COUNT(*) FROM regions").fetchone()[0] == 1
+    assert importer.remove_import(conn, result["import_id"]) == 2
+    assert rows(conn) == [] and importer.list_imports(conn) == []
+    assert conn.execute("SELECT COUNT(*) FROM regions").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM streams").fetchone()[0] == 0
+    assert importer.remove_import(conn, result["import_id"]) is None
+    assert importer.import_paths(conn, [tmp_path])["imported"] == 2  # and back again
+
+
+def test_an_import_that_adds_nothing_leaves_no_record(conn, tmp_path):
+    (tmp_path / "a.gpx").write_bytes(gpx(line(50)))
+    importer.import_paths(conn, [tmp_path])
+    again = importer.import_paths(conn, [tmp_path])
+    assert again["import_id"] is None and len(importer.list_imports(conn)) == 1
+
+
+def test_keep_duplicates(conn, tmp_path):
+    (tmp_path / "a.gpx").write_bytes(gpx(line(200)))
+    (tmp_path / "b.fit").write_bytes(make_activity(START + timedelta(seconds=60), line(200, lon=-122.7)))
+    result = importer.import_paths(conn, [tmp_path], keep_duplicates=True)
+    assert result["imported"] == 2
+
+
+def test_indoor_recordings_keep_their_sensor_traces(conn, tmp_path):
+    (tmp_path / "treadmill.fit").write_bytes(make_activity(START, line(600), gps=False, hr=155))
+    importer.import_paths(conn, [tmp_path])
+    r = rows(conn)[0]
+    assert (r["sport"], r["has_streams"], r["region_id"], r["polyline"]) == ("Run", 1, None, None)
+    assert r["distance_m"] == pytest.approx(1740, rel=0.02)  # the session's footpod distance
+    s = db.get_streams(conn, r["id"])
+    assert "latlng" not in s and {"time", "heartrate", "cadence", "distance", "velocity"} <= set(s)
+    assert len(s["time"]) == 600 and float(s["heartrate"][0]) == 155
+    assert conn.execute("SELECT COUNT(*) FROM best_efforts").fetchone()[0] == 0  # no records from a footpod
+
+
+def garmin_summary(**over):
+    a = {"activityId": 9001, "name": "Leg day", "activityType": {"typeKey": "strength_training"},
+         "sportType": "TRAINING", "startTimeGmt": 1762354800000.0, "startTimeLocal": 1762336800000.0,
+         "duration": 3_000_000.0, "elapsedDuration": 3_100_000.0, "movingDuration": 2_900_000.0,
+         "distance": 0.0, "avgHr": 112.0, "maxHr": 141.0}
+    return {**a, **over}
+
+
+def test_garmin_export_summaries_add_and_name_activities(conn, tmp_path):
+    run_start = START
+    summaries = [garmin_summary(),
+                 garmin_summary(activityId=9002, name="Bridge repeats", activityType="running", sportType="RUNNING",
+                                startTimeGmt=run_start.timestamp() * 1000, startTimeLocal=(run_start.timestamp() - 5 * 3600) * 1000,
+                                distance=174_000.0, elevationGain=1200.0)]
+    (tmp_path / "garmin.zip").write_bytes(zip_bytes({
+        "DI_CONNECT/DI-Connect-Fitness/someone_0_summarizedActivities.json":
+            json.dumps([{"summarizedActivitiesExport": summaries}]).encode(),
+        "DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0.zip": zip_bytes({"a.fit": make_activity(run_start, line(600))}),
+    }))
+    result = importer.import_paths(conn, [tmp_path])
+    assert (result["imported"], result["merged"], result["duplicates"]) == (2, 1, 0) and not result["errors"]
+    lift, run = rows(conn)  # the gym session is a year older
+    assert (run["source"], run["name"], run["has_streams"]) == ("file", "Bridge repeats", 1)  # FIT data, Garmin's name
+    assert (lift["source"], lift["source_id"], lift["sport"], lift["name"]) == ("garmin", "9001", "WeightTraining", "Leg day")
+    assert lift["moving_s"] == 2900 and lift["elapsed_s"] == 3100 and lift["avg_hr"] == 112
+    assert lift["start_utc"] == "2025-11-05T15:00:00Z" and lift["start_local"] == "2025-11-05T10:00:00"
+
+
+def test_garmin_lengths_in_metres_and_seconds_are_understood():
+    data = json.dumps([{"summarizedActivitiesExport": [garmin_summary(
+        activityType="cycling", duration=3600.0, elapsedDuration=3700.0, movingDuration=3600.0, distance=30000.0)]}])
+    (p,), problems = formats.parse_garmin_summaries(data.encode())
+    assert (p.sport, p.distance_m, p.moving_s, p.elapsed_s) == ("Ride", 30000.0, 3600.0, 3700.0) and not problems
+
+
+def test_import_history_through_the_api(tmp_path):
+    client = TestClient(create_app(Settings(home=tmp_path / "home"),
+                                   http_factory=lambda: httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500)))))
+    client.put("/api/import/files", params={"batch": "batch01", "path": "a.gpx"}, content=gpx(line(300)))
+    client.post("/api/import", params={"batch": "batch01", "label": "a.gpx", "keep_duplicates": "true"})
+    for _ in range(100):
+        if client.get("/api/status").json()["import"]["status"] != "running":
+            break
+        time.sleep(0.05)
+    (imp,) = client.get("/api/imports").json()
+    assert (imp["label"], imp["activities"]) == ("a.gpx", 1)
+    assert client.delete(f"/api/imports/{imp['id']}").json() == {"removed": 1}
+    assert client.get("/api/activities").json() == [] and client.get("/api/imports").json() == []
+    assert client.delete(f"/api/imports/{imp['id']}").status_code == 404
