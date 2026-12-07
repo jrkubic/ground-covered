@@ -32,6 +32,13 @@ export const api = {
   status: async () => (await request("/api/status")).body,
   categories: async () => (await request("/api/categories")).body,
   sync: async () => (await request("/api/sync", { method: "POST" })).body,
+  setUnits: async (value) => (await request(`/api/settings/units${qs({ value })}`, { method: "PUT" })).body,
+  startImport: async (batch, tz) => (await request(`/api/import${qs({ batch, tz: tz || null })}`, { method: "POST" })).body,
+  async uploadFile(batch, path, file) {
+    const r = await fetch(`/api/import/files${qs({ batch, path })}`, { method: "PUT", body: file });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `Upload failed (${r.status})`);
+    return r.json();
+  },
   regions: async () => (await request("/api/regions")).body,
   routes: async (id) => (await request(`/api/regions/${id}/routes`, { cacheable: true })).body,
   activities: async (params) => (await request(`/api/activities${qs(params)}`)).body,

@@ -11,12 +11,14 @@ const views = {
   trends: () => import("./views/trends.js"),
   bests: () => import("./views/bests.js"),
   connect: () => import("./views/connect.js"),
+  import: () => import("./views/connect.js"),
 };
 const STAGE_VIEWS = new Set(["map", "activity"]);
 
 const viewEl = document.getElementById("view");
 const syncText = document.getElementById("syncText");
 const syncBtn = document.getElementById("syncBtn");
+const addBtn = document.getElementById("addBtn");
 const newData = document.getElementById("newData");
 let shownCounts = null; // what the current view was drawn with, to offer fresh data mid-sync
 let cleanup = null;
@@ -29,6 +31,11 @@ window.gc = { getStage, api, cats };
 export const app = {
   get status() { return status; },
   go(hash) { location.hash = hash; },
+  /** Re-read status (units, counts); with ``reload``, drop cached data so views see new activities. */
+  async refresh(reload = false) {
+    await refreshStatus();
+    if (reload) { api.clear(); await cats.load(); shownCounts = { ...status.counts }; renderStatus(); }
+  },
 };
 
 function parseHash() {
@@ -41,7 +48,8 @@ function parseHash() {
 async function route() {
   const token = ++navToken;
   let { name, args, params } = parseHash();
-  if (!status?.connected && !status?.counts?.activities && name !== "connect") name = "connect";
+  if (!status?.connected && !status?.counts?.activities && name !== "connect" && name !== "import") name = "connect";
+  addBtn.setAttribute("aria-current", name === "connect" || name === "import" ? "page" : "false");
   document.querySelectorAll(".tabs a").forEach((a) =>
     a.dataset.view === name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
@@ -67,12 +75,15 @@ async function route() {
 function renderStatus() {
   if (!status) return;
   const s = status.sync || {};
-  if (s.status === "running") syncText.textContent = s.message || "Syncing…";
+  const im = status.import || {};
+  if (im.status === "running") syncText.textContent = im.message || "Importing…";
+  else if (s.status === "running") syncText.textContent = s.message || "Syncing…";
   else if (s.status === "error") syncText.textContent = `Sync failed: ${s.message}`;
   else if (status.demo) syncText.textContent = `Demo data · ${status.counts.activities} made-up activities`;
   else if (status.last_sync) syncText.textContent = `${status.counts.activities} activities · synced ${new Date(status.last_sync).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
-  else syncText.textContent = "";
-  syncBtn.disabled = !status.connected || s.status === "running" || !status.has_strava_app;
+  else syncText.textContent = status.counts.activities ? `${status.counts.activities} activities` : "";
+  syncBtn.hidden = !status.connected;
+  syncBtn.disabled = s.status === "running" || im.status === "running" || !status.has_strava_app;
   syncBtn.title = !status.has_strava_app ? "Run `groundcovered setup` to add your Strava app" : "Download new activities from Strava";
   syncBtn.textContent = s.status === "running" ? "Syncing…" : "Sync";
   // While a first sync runs, routes keep arriving: offer them without waiting for the end.

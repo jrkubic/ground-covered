@@ -1,4 +1,4 @@
-"""Command line: ``groundcovered setup | sync | serve | world | status``."""
+"""Command line: ``groundcovered setup | sync | import | serve | world | demo | status``."""
 from __future__ import annotations
 
 import argparse
@@ -79,6 +79,34 @@ def cmd_sync(settings: Settings, args) -> int:
     print()
     print(f"Listed {result['listed']} activities, removed {result['deleted']}.")
     print(sync.summary_message(result))
+    return 0
+
+
+def cmd_import(settings: Settings, args) -> int:
+    from . import importer, places
+
+    missing = [p for p in args.paths if not Path(p).exists()]
+    if missing:
+        print(f"Not found: {', '.join(missing)}")
+        return 1
+    if args.tz and not importer.valid_zone(args.tz):
+        print(f"Unknown time zone {args.tz!r}; use a name like America/Denver or Europe/Berlin.")
+        return 1
+    conn = db.open_db(settings.db_path)
+    result = importer.import_paths(conn, args.paths, tz=args.tz, progress=_print_progress)
+    print()
+    if result["imported"] and not args.no_place_names:
+        _print_progress("Naming places…")
+        with httpx.Client() as http:
+            places.name_regions(conn, http)
+        print()
+    print(importer.summary_message(result))
+    for err in result["errors"][:20]:
+        print(f"  couldn't read {err}")
+    if len(result["errors"]) > 20:
+        print(f"  …and {len(result['errors']) - 20} more")
+    if result["imported"]:
+        print("Run `groundcovered serve` to see them.")
     return 0
 
 
@@ -165,6 +193,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("sync", help="download new activities from Strava")
     s.add_argument("--full", action="store_true", help="re-list everything and drop deleted activities")
     s.set_defaults(fn=cmd_sync)
+
+    s = sub.add_parser("import", help="add activities from files: GPX, TCX, FIT, CSV, or a whole export (zip or folder)")
+    s.add_argument("paths", nargs="+", help="files, folders or zips (Garmin, Strava, Apple Health exports…)")
+    s.add_argument("--tz", help="time zone for files that don't record one, e.g. America/Denver "
+                                "(default: this computer's)")
+    s.add_argument("--no-place-names", action="store_true",
+                   help="don't look up town names for new regions on OpenStreetMap")
+    s.set_defaults(fn=cmd_import)
 
     s = sub.add_parser("serve", help="run the dashboard on localhost")
     s.add_argument("--port", type=int)

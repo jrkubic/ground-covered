@@ -189,7 +189,7 @@ def run_sync(conn: sqlite3.Connection, client: StravaClient, *, full: bool = Fal
     Safe to interrupt at any point; the next run picks up where this one stopped.
     """
     result = {"listed": 0, "streams": 0, "detailed": 0, "deleted": 0, "remaining": 0,
-              "details_pending": 0, "stopped": None}
+              "details_pending": 0, "duplicates": 0, "stopped": None}
     try:
         creds = db.load_credentials(conn) or {}
         if not creds.get("units"):
@@ -206,8 +206,13 @@ def run_sync(conn: sqlite3.Connection, client: StravaClient, *, full: bool = Fal
         progress("Listing activities…", 0.0)
         seen = set()
         for summary in client.iter_activities(after=after):
-            db.upsert_activity(conn, normalize_activity(summary))
-            seen.add(str(summary["id"]))
+            row = normalize_activity(summary)
+            seen.add(row["source_id"])
+            if (not db.find_activity(conn, SOURCE, row["source_id"])
+                    and db.find_overlap(conn, row["start_utc"], row["category"], exclude_source=SOURCE)):
+                result["duplicates"] += 1  # already imported from a file: keep one copy
+                continue
+            db.upsert_activity(conn, row)
         result["listed"] = len(seen)
 
         if full:
